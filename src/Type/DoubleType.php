@@ -25,7 +25,7 @@ class DoubleType extends AbstractType
     {
         return $this->dumper->getTheme()->output(
             type: gettype($var),
-            value: (string) $var
+            value: var_export($var, true)
         );
     }
 }

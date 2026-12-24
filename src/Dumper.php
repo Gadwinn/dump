@@ -10,11 +10,12 @@ use DirectoryIterator;
 use ReflectionClass;
 use ReflectionException;
 use RuntimeException;
+use UnitEnum;
 
 class Dumper implements DumperInterface
 {
     public const int DEFAULT_MAX_DEPTH = 10;
-
+    public const int DEFAULT_MAX_ITEMS = 10_000;
     /** Value of the trace index that hides the trace line. */
     public const int TRACE_DISABLED = -1;
 
@@ -23,9 +24,18 @@ class Dumper implements DumperInterface
 
     private int $indent = 0;
     private int $iteration = 0;
+    private int $items = 0;
 
     /** @var array<int, true> Objects being dumped, by object id (recursion guard) */
     private array $references = [];
+
+    /**
+     * Objects already expanded, with the level they were at. Holding them keeps
+     * PHP from giving the id of a temporary object to another one.
+     *
+     * @var array<int, array{object, int}>
+     */
+    private array $expanded = [];
 
     /**
      * @var int $traceIndex Index of the trace line. If -1, trace line will be disabled.
@@ -43,6 +53,7 @@ class Dumper implements DumperInterface
      * @param int $maxDepth Nesting level after which arrays and objects are not expanded any more.
      * @param int $maxStringLength Number of characters after which a string is cut (0 = no limit).
      * @param bool $showMethods List the methods of the objects, with their signatures.
+     * @param int $maxItems Number of nested values after which arrays and objects are cut.
      *
      * @throws ReflectionException
      * @throws RuntimeException
@@ -53,6 +64,7 @@ class Dumper implements DumperInterface
         private readonly int $maxDepth = self::DEFAULT_MAX_DEPTH,
         private readonly int $maxStringLength = 0,
         private readonly bool $showMethods = true,
+        private readonly int $maxItems = self::DEFAULT_MAX_ITEMS,
     ) {
         $this->types = $types;
 
@@ -137,6 +149,11 @@ class Dumper implements DumperInterface
         return $this->showMethods;
     }
 
+    public function isFull(): bool
+    {
+        return $this->items >= $this->maxItems;
+    }
+
     public function getIndent(): string
     {
         return $this->theme->indent($this->indent);
@@ -157,6 +174,7 @@ class Dumper implements DumperInterface
         $output = [];
 
         if ($this->iteration === 0) {
+            $this->expanded = [];
             $output[] = $this->theme->header();
             if ($this->traceIndex !== self::TRACE_DISABLED) {
                 $output[] = $this->getTraceLine();
@@ -167,6 +185,12 @@ class Dumper implements DumperInterface
             $output[] = $this->theme->output('', value: '*EMPTY DUMP*');
         } else {
             foreach (array_values($vars) as $i => $var) {
+                if ($this->iteration === 0) {
+                    $this->items = 0;
+                    if ($i > 0) {
+                        $output[] = '';
+                    }
+                }
                 $id = is_object($var) ? spl_object_id($var) : null;
                 if ($id !== null && isset($this->references[$id])) {
                     $output[] = $this->theme->output('', value: '*RECURSION*');
@@ -178,19 +202,30 @@ class Dumper implements DumperInterface
                     continue;
                 }
 
+                // Shown again only where the depth limit leaves more to see
+                if ($id !== null && ($this->expanded[$id][1] ?? PHP_INT_MAX) <= $this->iteration) {
+                    $output[] = $this->theme->output(
+                        type: 'object',
+                        complement: $this->theme->escape($this->objectName($var)),
+                        value: '*SHOWN ABOVE*'
+                    );
+                    continue;
+                }
+
                 foreach ($this->types as $type) {
                     if ($type->supports($var)) {
-                        if ($this->iteration === 0 && $i) {
-                            $output[] = '';
-                        }
                         if ($id !== null) {
                             $this->references[$id] = true;
+                            $this->expanded[$id] = [$var, $this->iteration];
                         }
+                        $indent = $this->indent;
                         $this->iteration++;
+                        $this->items++;
                         try {
                             $output[] = $type->dump($var);
                         } finally {
                             $this->iteration--;
+                            $this->indent = $indent;
                             if ($id !== null) {
                                 unset($this->references[$id]);
                             }
@@ -206,9 +241,20 @@ class Dumper implements DumperInterface
 
         if ($this->iteration === 0) {
             $output[] = $this->theme->footer();
+            $this->expanded = [];
         }
 
         return implode(PHP_EOL, $output);
+    }
+
+    /**
+     * Tells which object was shown above: the number is on the line of the latter too.
+     */
+    private function objectName(object $var): string
+    {
+        return $var instanceof UnitEnum
+            ? $var::class . '::' . $var->name
+            : get_debug_type($var) . ' #' . spl_object_id($var);
     }
 
     private function getTraceLine(): string
