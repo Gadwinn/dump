@@ -51,6 +51,13 @@ interface DumperInterface
     public function showsMethods(): bool;
 
     /**
+     * Whether the limit of nested values is reached: a type stops there
+     *
+     * @return bool
+     */
+    public function isFull(): bool;
+
+    /**
      * Dump variables
      *
      * @param mixed ...$vars

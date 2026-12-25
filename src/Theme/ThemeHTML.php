@@ -186,7 +186,7 @@ class ThemeHTML implements ThemeInterface
 
     private function getType(string $type): string
     {
-        $themeType = self::pick(self::STYLE_TYPE, $type, 'type');
+        $themeType = self::pick(static::STYLE_TYPE, $type, 'type');
 
         return sprintf(
             '<span style="%s">%s</span>',
@@ -201,7 +201,7 @@ class ThemeHTML implements ThemeInterface
 
     private function getComplement(string $type, string $complement): string
     {
-        $themeComplement = self::pick(self::STYLE_COMPLEMENT, $type, 'complement');
+        $themeComplement = self::pick(static::STYLE_COMPLEMENT, $type, 'complement');
 
         return sprintf(
             '<span style="%s">%s</span>',
@@ -212,10 +212,10 @@ class ThemeHTML implements ThemeInterface
 
     private function getValue(string $type, string $value): string
     {
-        $themeValue = self::pick(self::STYLE_VALUE, $type, 'value');
+        $themeValue = self::pick(static::STYLE_VALUE, $type, 'value');
 
         if ($type === self::TYPE_STRING) {
-            $span = sprintf('<span style="%s">%%s</span>', self::STYLE_VALUE['no-select']);
+            $span = sprintf('<span style="%s">%%s</span>', static::STYLE_VALUE['no-select'] ?? '');
             $value = strtr($value, [
                 "\r\n" => sprintf($span, '\r\n') . "\r\n",
                 "\r" => sprintf($span, '\r') . "\r",

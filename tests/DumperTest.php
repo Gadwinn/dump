@@ -38,6 +38,9 @@ final class DumperTest extends TestCase
             'false' => [false, 'boolean false'],
             'int' => [-42, 'int -42'],
             'float' => [1.5, 'float 1.5'],
+            'float without decimals' => [2.0, 'float 2.0'],
+            'inexact float' => [0.1 + 0.2, 'float 0.30000000000000004'],
+            'not a number' => [NAN, 'float NAN'],
             'string' => ['abc', "string(3) 'abc'"],
             'empty string' => ['', "string(0) ''"],
             'multibyte string' => ['été', "string(3 - size=5) 'été'"],
@@ -80,7 +83,7 @@ final class DumperTest extends TestCase
 
         $dump = $this->text($object);
 
-        $this->assertStringStartsWith('object(class@anonymous)', trim($dump));
+        $this->assertMatchesRegularExpression('/^object\(class@anonymous #\d+\)/', trim($dump));
         $this->assertStringContainsString('|- public $id = int 7', $dump);
         $this->assertStringContainsString("|- protected \$name = string(1) 'x'", $dump);
         $this->assertStringContainsString('|- private $tags = NULL', $dump);
@@ -92,7 +95,7 @@ final class DumperTest extends TestCase
     {
         $dump = $this->text(new \ArrayObject());
 
-        $this->assertStringStartsWith('object(ArrayObject implements ', trim($dump));
+        $this->assertMatchesRegularExpression('/^object\(ArrayObject #\d+ implements /', trim($dump));
         $this->assertStringContainsString('Countable', $dump);
     }
 
@@ -105,7 +108,7 @@ final class DumperTest extends TestCase
         $dump = $this->text($object);
 
         $this->assertStringContainsString('|- public $self = *RECURSION*', $dump);
-        $this->assertStringContainsString('|- public $other = object(stdClass)', $dump);
+        $this->assertStringContainsString('|- public $other = object(stdClass #' . spl_object_id($object->other) . ')', $dump);
     }
 
     public function testTheSameObjectTwiceIsNotARecursion(): void
@@ -140,7 +143,8 @@ final class DumperTest extends TestCase
 
         $dump = $this->text([static fn (): int => 1, $resource, $closed]);
 
-        $this->assertStringContainsString('object(Closure)', $dump);
+        $this->assertMatchesRegularExpression('/object\(Closure #\d+\)/', $dump);
+        $this->assertStringNotContainsString('$0', $dump);
         $this->assertStringContainsString("'stream'", $dump);
         $this->assertStringContainsString('resource (closed)', $dump);
     }
@@ -333,5 +337,246 @@ final class DumperTest extends TestCase
         $this->assertSame(1, substr_count($dump, 'display:none'));
         $this->assertStringContainsString('METHODS', $dump);
         $this->assertStringContainsString('rename', $dump);
+    }
+
+    // -------------------------------------------------------------------------
+    // Hostile or costly values
+    // -------------------------------------------------------------------------
+
+    public function testSensitiveParametersStayHidden(): void
+    {
+        $dump = $this->text(new \SensitiveParameterValue('hunter2'));
+
+        $this->assertMatchesRegularExpression('/object\(SensitiveParameterValue #\d+\)/', $dump);
+        $this->assertStringNotContainsString('hunter2', $dump);
+    }
+
+    public function testDebugInfoReplacesTheProperties(): void
+    {
+        $dump = $this->text(new class {
+            public function __construct(private string $password = 'hunter2')
+            {
+            }
+
+            /** @return array<string, string> */
+            public function __debugInfo(): array
+            {
+                return ['login' => 'john', 'size' => (string) strlen($this->password)];
+            }
+        });
+
+        $this->assertStringContainsString("\$login = string(4) 'john'", $dump);
+        $this->assertStringNotContainsString("string(7) 'hunter2'", $dump);
+    }
+
+    public function testAFailingDebugInfoFallsBackToTheProperties(): void
+    {
+        $dump = $this->text(new class {
+            public int $id = 7;
+
+            /** @return array<string, string> */
+            public function __debugInfo(): array
+            {
+                throw new \LogicException('not ready');
+            }
+        });
+
+        $this->assertStringContainsString('public $id = int 7', $dump);
+    }
+
+    public function testASharedObjectIsExpandedOnce(): void
+    {
+        $shared = new \stdClass();
+        $shared->name = 'unique';
+
+        $dump = $this->text(['a' => $shared, 'b' => $shared]);
+
+        $this->assertSame(1, substr_count($dump, 'unique'));
+        $this->assertStringContainsString("'a' => object(stdClass #" . spl_object_id($shared) . ')', $dump);
+        $this->assertStringContainsString(
+            "'b' => object(stdClass #" . spl_object_id($shared) . ') *SHOWN ABOVE*',
+            $dump
+        );
+        $this->assertStringNotContainsString('SHOWN ABOVE', $this->text($shared), 'each dump starts afresh');
+    }
+
+    public function testASharedObjectCutByTheDepthLimitIsExpandedAgainHigher(): void
+    {
+        $object = new \stdClass();
+        $object->list = ['found'];
+        $dumper = (new Dumper(new ThemeText(), maxDepth: 2))->setTraceIndex(Dumper::TRACE_DISABLED);
+
+        $this->assertStringContainsString("'found'", $dumper->dump([[$object], $object]));
+    }
+
+    public function testAGraphOfLinkedObjectsDoesNotExplode(): void
+    {
+        $tags = array_map(static fn (): \stdClass => new \stdClass(), range(1, 20));
+        $posts = array_map(static fn (): object => (object) ['tags' => $tags], range(1, 20));
+        foreach ($tags as $tag) {
+            $tag->posts = $posts;
+        }
+
+        $this->assertLessThan(200_000, strlen($this->text($posts)));
+    }
+
+    public function testAnArrayReferringToItselfIsCut(): void
+    {
+        $array = [];
+        for ($i = 0; $i < 5; $i++) {
+            $array[$i] = &$array;
+        }
+        $dumper = (new Dumper(new ThemeText(), maxItems: 100))->setTraceIndex(Dumper::TRACE_DISABLED);
+
+        $dump = $dumper->dump($array);
+
+        $this->assertStringContainsString('*TOO MANY ITEMS*', $dump);
+        $this->assertLessThan(1_000, substr_count($dump, "\n"));
+        $this->assertStringNotContainsString('TOO MANY', $dumper->dump(range(1, 50)), 'each dump starts afresh');
+    }
+
+    public function testPrivatePropertiesOfTheParentClassesAreListed(): void
+    {
+        $child = new ChildWithMembers();
+
+        $this->assertStringContainsString('private $own = int 1', $this->text(new class {
+            private int $own = 1;
+        }));
+        $this->assertStringContainsString('private ' . ParentWithMembers::class . '::$hidden = int 1', $this->text($child));
+        $this->assertStringContainsString('private $hidden = int 2', $this->text($child));
+    }
+
+    public function testTheContentOfNativeObjectsIsShown(): void
+    {
+        $this->assertStringContainsString('2026-01-02 03:04:05', $this->text(new \DateTimeImmutable('2026-01-02 03:04:05')));
+        $this->assertStringContainsString("'inside'", $this->text(new \ArrayObject(['inside'])));
+        $this->assertStringContainsString(
+            "\$message = string(5) 'hello'",
+            $this->text(serialize((object) ['message' => 'hello'])),
+        );
+        $this->assertStringContainsString("'x'", $this->text('O:7:"Missing":1:{s:1:"a";s:1:"x";}'));
+    }
+
+    public function testAFailingTypeDoesNotShiftTheNextDumps(): void
+    {
+        $type = new FailingType();
+        $dumper = (new Dumper(new ThemeText(), [$type]))->setTraceIndex(Dumper::TRACE_DISABLED);
+        $type->dumper = $dumper;
+
+        try {
+            $dumper->dump('fail');
+            $this->fail('The exception must not be swallowed.');
+        } catch (\LogicException) {
+            $this->assertSame('', $dumper->getIndent());
+        }
+    }
+
+    public function testTextThemeDoesNotSendControlCharactersToTheTerminal(): void
+    {
+        $dump = $this->text("\e[2J\rspoofed\x7F", ["\e]0;title\x07" => 1], "tab\tand\nline");
+
+        $this->assertDoesNotMatchRegularExpression('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $dump);
+        $this->assertStringContainsString('\x1B[2J\x0Dspoofed\x7F', $dump);
+        $this->assertStringContainsString("tab\tand\nline", $dump);
+    }
+
+    public function testHtmlThemeEscapesTheCodeOfAnException(): void
+    {
+        $exception = new class extends \Exception {
+            protected $code = '<img src=x>';
+        };
+
+        $this->assertStringNotContainsString('<img', $this->html($exception));
+    }
+
+    public function testAnExtendedHtmlThemeRestylesTheValues(): void
+    {
+        $theme = new class extends ThemeHTML {
+            protected const STYLE_VALUE = ['integer' => 'color:hotpink'];
+        };
+
+        $this->assertStringContainsString('hotpink', (new Dumper($theme))->dump(1));
+    }
+
+    public function testPropertyHooksAreNotRun(): void
+    {
+        if (PHP_VERSION_ID < 80400) {
+            $this->markTestSkipped('Property hooks need PHP 8.4.');
+        }
+
+        $dump = $this->text(require __DIR__ . '/Fixtures/hooked.php');
+
+        $this->assertStringContainsString("\$name = string(3) 'raw'", $dump);
+    }
+
+    public function testALazyObjectIsNotInitialized(): void
+    {
+        if (PHP_VERSION_ID < 80400) {
+            $this->markTestSkipped('Lazy objects need PHP 8.4.');
+        }
+
+        $lazy = (new \ReflectionClass(WithMembers::class))->newLazyGhost(static function (): void {
+            throw new \LogicException('initialized');
+        });
+
+        $this->assertStringContainsString('*LAZY, NOT INITIALIZED*', $this->text($lazy));
+    }
+
+    public function testSerializedStringWithExtraBytesRaisesNoWarning(): void
+    {
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            if ((error_reporting() & $level) !== 0) {
+                $warnings[] = $message;
+            }
+
+            return true;
+        });
+
+        try {
+            $dump = $this->text('O:8:"stdClass":0:{}}');
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $warnings);
+        $this->assertStringStartsWith('serialized ', trim($dump));
+    }
+
+    public function testAnEnumCaseAlreadyShownKeepsItsName(): void
+    {
+        $dump = $this->text([Suit::Hearts, Suit::Hearts]);
+
+        $this->assertStringContainsString('object(' . Suit::class . '::Hearts) *SHOWN ABOVE*', $dump);
+    }
+
+    public function testNativePropertiesAreListed(): void
+    {
+        $document = new \DOMDocument();
+        $document->loadXML('<root><child/></root>');
+
+        $dump = $this->text($document);
+
+        $this->assertStringContainsString("|- public \$nodeName = string(9) '#document'", $dump);
+        $this->assertStringContainsString('|- public $documentElement = object(DOMElement)', $dump);
+        $this->assertStringNotContainsString("'child'", $dump);
+    }
+
+    public function testEachArgumentHasItsOwnBudget(): void
+    {
+        $dumper = (new Dumper(new ThemeText(), maxItems: 5))->setTraceIndex(Dumper::TRACE_DISABLED);
+
+        $dump = $dumper->dump(range(1, 50), 'second', ['third']);
+
+        $this->assertSame(1, substr_count($dump, 'TOO MANY'));
+        $this->assertStringContainsString("'third'", $dump);
+    }
+
+    public function testArgumentsAreSeparatedByABlankLine(): void
+    {
+        $object = new \stdClass();
+        $dump = str_replace("\r\n", "\n", $this->text($object, $object));
+
+        $this->assertMatchesRegularExpression('/\n\nobject\(stdClass #\d+\) \*SHOWN ABOVE\*/', $dump);
     }
 }

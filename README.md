@@ -8,7 +8,7 @@ egdump($user, $_GET);
 
 ```text
 /var/www/app/src/Controller/UserController.php:42
-object(App\User)
+object(App\User #12)
 |- public $id = int 7
 |- protected $email = string(16) 'john@example.com'
 |- private $roles = array(2)
@@ -47,12 +47,13 @@ A helper is only defined when no function of that name exists yet, so you can de
 ## What is displayed
 
 - **Scalars** with their type; strings with their length in characters, and in bytes when it differs (`string(3 - size=5) 'été'`).
-- **Arrays** and **objects**, nested, with the constants of the class and the visibility of each property (`public`, `protected`, `private`, `static`). Uninitialized typed properties are skipped.
+- **Arrays** and **objects**, nested, with the constants of the class and the visibility of each property (`public`, `protected`, `private`, `static`). Uninitialized typed properties are skipped. An object with a `__debugInfo()` method is shown as that method describes it, like `var_dump()` does.
+- **Property hooks** are never run and **lazy objects** never initialized (PHP 8.4): the raw value of a hooked property is shown, a virtual property is not.
 - **Methods** of the objects with their full signatures, shown by default and folded in the HTML theme (`showMethods: false` hides them).
 - **Exceptions** with code, message, file, line, trace and previous exception.
 - **Resources**, open or closed.
 - **JSON strings** (`json`), **JSON with escaped quotes** (`json slashed`) and **`serialize()` output** (`serialized`) are decoded and shown as structures.
-- `*RECURSION*` when an object contains itself, `*MAX DEPTH*` beyond the nesting limit (10 levels by default).
+- `*RECURSION*` when an object contains itself, `*MAX DEPTH*` beyond the nesting limit (10 levels by default), `*SHOWN ABOVE*` for an object already expanded in the same dump (the number after `#` tells which one), `*TOO MANY ITEMS*` past 10,000 nested values.
 
 ### Folding
 
@@ -61,6 +62,8 @@ With the HTML theme, every non-empty array, object or exception has a small arro
 ### Safety
 
 - With the HTML theme, every value, key, property name, class name and message is HTML-escaped: dumping user input cannot inject markup or scripts into the page.
+- With the text theme, control characters are written `\x1B`: dumping user input cannot drive the terminal.
+- A `SensitiveParameterValue`, found in the trace of an exception, never shows its value.
 - A serialized string is decoded without instantiating any class (objects appear as `__PHP_Incomplete_Class`): dumping a string never runs `__wakeup()` or `__destruct()`.
 
 This is a development tool: a dump exposes internal data, do not leave calls in production code.
@@ -77,6 +80,7 @@ gdumpOptions(
     maxDepth: 5,            // nesting limit (default 10)
     maxStringLength: 500,   // longer strings are cut and end with [...] (default 0 = no limit)
     showMethods: false,     // list the methods of the objects (default true)
+    maxItems: 50_000,       // nested values shown before cutting (default 10,000)
 );
 ```
 
@@ -106,7 +110,7 @@ Implement `G\Dump\Theme\ThemeInterface`:
 | `output(string $type, ?string $complement = null, ?string $value = null): string` | One element: type, complement (length, class name…) and value |
 | `nest(string $head, array $children, bool $collapsed = false): string` | Joins an element with the lines of its children; the place to add folding |
 | `indent(int $depth): string` | Prefix of a nested line |
-| `escape(string $text): string` | Makes a raw value safe to print (HTML escaping, or nothing for plain text) |
+| `escape(string $text): string` | Makes a raw value safe to print (HTML escaping, visible control characters for plain text) |
 
 `ThemeHTML` exposes its colours as protected constants (`STYLE_TYPE`, `STYLE_COMPLEMENT`, `STYLE_VALUE`): extend it to restyle.
 
