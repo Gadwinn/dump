@@ -1,4 +1,6 @@
 parameters:
 	level: max
+	# The methods of 8.4 are called behind a check of PHP_VERSION_ID
+	phpVersion: 80400
 	paths:
 		- src
