@@ -33,7 +33,8 @@ class SerializedType extends AbstractType
 
         return $dumper->getTheme()->output(
             type: 'serialized',
-            value: $dumper->dump(unserialize($var, ['allowed_classes' => false]))
+            // @: PHP warns about bytes after the value
+            value: $dumper->dump(@unserialize($var, ['allowed_classes' => false]))
         );
     }
 }

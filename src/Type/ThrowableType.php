@@ -31,10 +31,11 @@ class ThrowableType extends AbstractType
         $output = [];
 
         $reflection = new ReflectionObject($var);
+        $class = $reflection->isAnonymous() ? self::ANONYMOUS_CLASS : $reflection->getName();
         $head = sprintf(
             "%s #%s '%s' in '%s:%s'",
-            $theme->output(type: 'exception', complement: $theme->escape($reflection->getName())),
-            $theme->output(type: 'trace', value: (string) $var->getcode()),
+            $theme->output(type: 'exception', complement: $theme->escape($class)),
+            $theme->output(type: 'trace', value: $theme->escape((string) $var->getCode())),
             $theme->output(type: 'trace', value: $theme->escape($var->getMessage())),
             $theme->output(type: 'trace', value: $theme->escape($var->getFile())),
             $theme->output(type: 'trace', value: (string) $var->getLine()),

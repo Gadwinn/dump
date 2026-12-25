@@ -32,6 +32,11 @@ class ArrayType extends AbstractType
 
         foreach ($var as $key => $value) {
             $dumper->increaseIndent();
+            if ($dumper->isFull()) {
+                $output[] = $dumper->getIndent() . self::CUT_LINE;
+                $dumper->decreaseIndent();
+                break;
+            }
             $output[] = sprintf(
                 '%s%s => %s',
                 $dumper->getIndent(),

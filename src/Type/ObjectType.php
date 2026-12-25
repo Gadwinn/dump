@@ -4,22 +4,26 @@ declare(strict_types=1);
 
 namespace G\Dump\Type;
 
-use __PHP_Incomplete_Class;
+use Closure;
 use ReflectionClassConstant;
 use ReflectionMethod;
 use ReflectionObject;
 use ReflectionParameter;
 use ReflectionProperty;
+use SensitiveParameterValue;
 use Throwable;
+use UnitEnum;
 
 class ObjectType extends AbstractType
 {
-    private const string ANONYMOUS_CLASS = 'class@anonymous';
     private const string VISIBILITY_PUBLIC = 'public';
     private const string VISIBILITY_PROTECTED = 'protected';
     private const string VISIBILITY_PRIVATE = 'private';
     private const string METHODS_TITLE = 'METHODS';
     private const string UNKNOWN_DEFAULT = '...';
+    private const string LAZY = '*LAZY, NOT INITIALIZED*';
+    private const int LAZY_OBJECTS_VERSION = 80400;
+    private const string DEBUG_METHOD = '__debugInfo';
 
     public function getPriority(): int
     {
@@ -42,12 +46,19 @@ class ObjectType extends AbstractType
         $head = $theme->output(
             type: 'object',
             complement: $theme->escape(
-                $this->className($reflection) . rtrim(' ' . trim($this->getInheritanceInfo($reflection)))
+                $this->className($reflection) . ($var instanceof UnitEnum ? '' : ' #' . spl_object_id($var))
+                    . rtrim(' ' . trim($this->getInheritanceInfo($reflection)))
             )
         );
 
-        if ($var instanceof __PHP_Incomplete_Class) {
+        // PHP itself hides what this object holds: the argument of a #[SensitiveParameter]
+        if ($var instanceof SensitiveParameterValue) {
             return $head;
+        }
+
+        // Reading a lazy object would initialize it, with a query for instance
+        if (PHP_VERSION_ID >= self::LAZY_OBJECTS_VERSION && $reflection->isUninitializedLazyObject($var)) {
+            return $head . ' ' . self::LAZY;
         }
 
         $children = [];
@@ -57,18 +68,27 @@ class ObjectType extends AbstractType
             $children[] = $this->constantLine($constant);
         }
 
-        foreach ($reflection->getProperties() as $property) {
-            if ($property->isInitialized($var)) {
-                $children[] = sprintf(
-                    '%s%s%s %s = %s',
-                    $dumper->getIndent(),
-                    $theme->output(type: 'visibility', value: $this->getVisibility($property)),
-                    $property->isStatic() ?
-                        ' ' . $theme->output(type: 'visibility', value: 'static') : '',
-                    $theme->output(type: 'key', value: '$' . $theme->escape($property->getName())),
-                    $dumper->dump($property->getValue($var))
+        foreach ($reflection->getProperties(ReflectionProperty::IS_STATIC) as $property) {
+            if ($property->isInitialized()) {
+                $children[] = $this->propertyLine(
+                    $this->getVisibility($property) . ' static',
+                    '$' . $property->getName(),
+                    $property->getValue()
                 );
             }
+        }
+
+        $content = $this->content($var, $reflection);
+        foreach ($content as $key => $value) {
+            if ($dumper->isFull()) {
+                $children[] = $dumper->getIndent() . self::CUT_LINE;
+                break;
+            }
+            $children[] = $this->propertyLine(...[...$this->parseKey((string) $key, $reflection), $value]);
+        }
+
+        if (!$reflection->hasMethod(self::DEBUG_METHOD)) {
+            array_push($children, ...$this->nativePropertyLines($var, $reflection, $content));
         }
 
         if ($dumper->showsMethods() && $reflection->getMethods() !== []) {
@@ -80,10 +100,120 @@ class ObjectType extends AbstractType
         return $theme->nest($head, $children);
     }
 
+    /**
+     * What the object holds: what it declares in __debugInfo(), as var_dump()
+     * does, or its properties. The array cast gives them all, private ones of
+     * the parent classes included, without running any property hook.
+     *
+     * @return array<mixed>
+     */
+    private function content(object $var, ReflectionObject $reflection): array
+    {
+        if ($reflection->hasMethod(self::DEBUG_METHOD)) {
+            try {
+                return (array) $reflection->getMethod(self::DEBUG_METHOD)->invoke($var);
+            } catch (Throwable) {
+                // Fall back to the properties
+            }
+        }
+
+        // The cast of a closure only gives the closure itself
+        return $var instanceof Closure ? [] : (array) $var;
+    }
+
+    /**
+     * Properties that the native classes (DOMDocument, mysqli...) compute when they are read: the
+     * array cast ignores them. Objects are only named: every node of a document leads to all the others.
+     *
+     * @param array<mixed> $known
+     *
+     * @return list<string>
+     */
+    private function nativePropertyLines(object $var, ReflectionObject $reflection, array $known): array
+    {
+        $lines = [];
+        foreach ($reflection->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
+            $name = $property->getName();
+            if (
+                $property->isStatic()
+                || array_key_exists($name, $known)
+                || !$property->getDeclaringClass()->isInternal()
+            ) {
+                continue;
+            }
+
+            try {
+                $value = @$property->getValue($var);
+            } catch (Throwable) {
+                // Not readable in the current state of the object (closed connection...)
+                continue;
+            }
+            $lines[] = $this->line(self::VISIBILITY_PUBLIC, '$' . $name, $this->withoutExpansion($value));
+        }
+
+        return $lines;
+    }
+
+    private function withoutExpansion(mixed $value): string
+    {
+        $theme = $this->dumper->getTheme();
+
+        return is_object($value)
+            ? $theme->output(type: 'object', complement: $theme->escape(get_debug_type($value)))
+            : $this->dumper->dump($value);
+    }
+
+    /**
+     * Visibility and name of a property from its key in an array cast:
+     * "name", "\0*\0name" (protected) or "\0Class\0name" (private).
+     *
+     * @return array{string, string}
+     */
+    private function parseKey(string $key, ReflectionObject $reflection): array
+    {
+        $end = str_starts_with($key, "\0") ? (int) strrpos($key, "\0") : 0;
+        if ($end === 0) {
+            return [self::VISIBILITY_PUBLIC, '$' . $key];
+        }
+
+        $class = substr($key, 1, $end - 1);
+        $name = '$' . substr($key, $end + 1);
+
+        return match ($class) {
+            '*' => [self::VISIBILITY_PROTECTED, $name],
+            $reflection->getName() => [self::VISIBILITY_PRIVATE, $name],
+            default => [self::VISIBILITY_PRIVATE, $class . '::' . $name],
+        };
+    }
+
+    private function propertyLine(string $visibility, string $name, mixed $value): string
+    {
+        return $this->line($visibility, $name, $this->dumper->dump($value));
+    }
+
+    private function line(string $visibility, string $name, string $text): string
+    {
+        $theme = $this->dumper->getTheme();
+
+        return sprintf(
+            '%s%s %s = %s',
+            $this->dumper->getIndent(),
+            $theme->output(type: 'visibility', value: $visibility),
+            $theme->output(type: 'key', value: $theme->escape($name)),
+            $text
+        );
+    }
+
     private function constantLine(ReflectionClassConstant $constant): string
     {
         $theme = $this->dumper->getTheme();
-        $value = $constant->getValue();
+        try {
+            // An object constant (enum case...) is named, not expanded: its class lists the same constants again
+            $text = $this->withoutExpansion($constant->getValue());
+        } catch (Throwable) {
+            // The expression of the constant refers to something missing
+            $text = self::UNKNOWN_DEFAULT;
+        }
 
         return sprintf(
             '%s%s %s %s = %s',
@@ -91,10 +221,7 @@ class ObjectType extends AbstractType
             $theme->output(type: 'visibility', value: $this->getVisibility($constant)),
             $theme->output(type: 'visibility', value: $constant->isEnumCase() ? 'case' : 'const'),
             $theme->output(type: 'key', value: $theme->escape($constant->getName())),
-            // An object constant (enum case...) is named, not expanded: its class lists the same constants again
-            is_object($value)
-                ? $theme->output(type: 'object', complement: $theme->escape($value::class))
-                : $this->dumper->dump($value)
+            $text
         );
     }
 
@@ -165,7 +292,7 @@ class ObjectType extends AbstractType
         return match (true) {
             $default === null => 'null',
             is_bool($default) => $default ? 'true' : 'false',
-            is_int($default), is_float($default) => (string) $default,
+            is_int($default), is_float($default) => var_export($default, true),
             is_string($default) => "'" . $default . "'",
             $default === [] => '[]',
             default => self::UNKNOWN_DEFAULT,

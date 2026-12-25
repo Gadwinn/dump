@@ -65,11 +65,18 @@ class ThemeText implements ThemeInterface
         return $depth < 1 ? '' : str_repeat('|  ', $depth - 1) . '|- ';
     }
 
+    /**
+     * Shows the control characters instead of sending them to the terminal,
+     * where they could clear the screen or rewrite what is displayed.
+     */
     public function escape(string $text): string
     {
-        return $text;
+        return (string) preg_replace_callback(
+            '/[\x00-\x08\x0B-\x1F\x7F]|\xC2[\x80-\x9F]/',
+            static fn (array $match): string => '\x' . strtoupper(bin2hex($match[0])),
+            $text
+        );
     }
-
     /* --- */
 
     private function getType(string $type): string

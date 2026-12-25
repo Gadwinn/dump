@@ -17,13 +17,15 @@ if (!function_exists('gdumpOptions')) {
      * @param int|null            $maxDepth  Nesting level after which arrays and objects are not expanded
      * @param int|null            $maxStringLength Characters after which a string is cut (0 = no limit)
      * @param bool|null           $showMethods     List the methods of the objects
+     * @param int|null            $maxItems        Nested values after which arrays and objects are cut
      */
     function gdumpOptions(
         ?ThemeInterface $themeHtml = null,
         ?ThemeInterface $themeCli = null,
         ?int $maxDepth = null,
         ?int $maxStringLength = null,
-        ?bool $showMethods = null
+        ?bool $showMethods = null,
+        ?int $maxItems = null
     ): Dumper {
         /** @var ThemeInterface|null $html */
         static $html = null;
@@ -35,11 +37,13 @@ if (!function_exists('gdumpOptions')) {
         static $stringLength = 0;
         /** @var bool $methods */
         static $methods = true;
+        /** @var int $items */
+        static $items = Dumper::DEFAULT_MAX_ITEMS;
         /** @var Dumper|null $dumper */
         static $dumper = null;
 
         $changed = $themeHtml !== null || $themeCli !== null || $maxDepth !== null
-            || $maxStringLength !== null || $showMethods !== null;
+            || $maxStringLength !== null || $showMethods !== null || $maxItems !== null;
 
         if ($dumper === null || $changed) {
             $html = $themeHtml ?? $html ?? new ThemeHTML();
@@ -47,11 +51,13 @@ if (!function_exists('gdumpOptions')) {
             $depth = $maxDepth ?? $depth;
             $stringLength = $maxStringLength ?? $stringLength;
             $methods = $showMethods ?? $methods;
+            $items = $maxItems ?? $items;
             $dumper = new Dumper(
                 theme: PHP_SAPI === 'cli' ? $cli : $html,
                 maxDepth: $depth,
                 maxStringLength: $stringLength,
                 showMethods: $methods,
+                maxItems: $items,
             );
         }
 
